@@ -2223,15 +2223,20 @@ public class MainActivity extends AppCompatActivity {
         Element jsonLd = doc.selectFirst("script[type=application/ld+json]");
         if (jsonLd != null) {
             Matcher matcher = Pattern.compile(
-                    "(?i)[\\"\'](?:image|thumbnailUrl)[\\"\']\\s*:\\s*[\\"\']([^\\"\']+)[\\"\']"
+                    "(?i)(?:image|thumbnailUrl)\\s*:\\s*([^,}]+)"
             ).matcher(jsonLd.data());
             if (matcher.find()) {
-                String jsonImage = resolveImageUrl(doc, matcher.group(1));
+                String imageValue = matcher.group(1).trim();
+                if (imageValue.length() >= 2
+                        && imageValue.charAt(0) == 34
+                        && imageValue.charAt(imageValue.length() - 1) == 34) {
+                    imageValue = imageValue.substring(1, imageValue.length() - 1);
+                }
+                String jsonImage = resolveImageUrl(doc, imageValue);
                 if (isUsablePosterUrl(jsonImage)) {
                     return jsonImage;
                 }
-            }
-        }
+            }        }
 
         for (Element img : doc.select("main img, article img, [class*=anime] img, [class*=series] img")) {
             imageUrl = extractPosterUrl(img);
