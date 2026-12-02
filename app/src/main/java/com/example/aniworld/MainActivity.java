@@ -3677,10 +3677,11 @@ public class MainActivity extends AppCompatActivity {
                             doc.select("a[href*=/episode/], a[href*=/episode-]");
 
                     for (Element a : fallback) {
-
-                        String fullUrl = a.absUrl("href");
+                        String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
 
                         if (fullUrl.isEmpty()
+                                || (selectedSeasonNumber >= 0
+                                && getEpisodeSeasonNumber(fullUrl) != selectedSeasonNumber)
                                 || containsUrl(episodes, fullUrl)) {
                             continue;
                         }
@@ -3988,7 +3989,7 @@ public class MainActivity extends AppCompatActivity {
 
                 Element episodeTitleElement =
                         doc.selectFirst(
-                                ".hosterSiteTitle[data-episode-id]"
+                                "[data-episode-id], .hosterSiteTitle[data-episode-id]"
                         );
 
                 parsedEpisodeId =
