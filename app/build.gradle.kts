@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.aniworld"
         minSdk = 30
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.2.4"
+        versionCode = 5
+        versionName = "1.5"
     }
 
     buildTypes {

@@ -37,6 +37,7 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.jsoup.Connection;
 import org.jsoup.Jsoup;
@@ -174,11 +175,16 @@ public class MainActivity extends AppCompatActivity {
     private Show selectedEpisode;
 
     private String currentEpisodeId = null;
+    private String currentSeriesId = "";
+    private String currentEpisodeSeasonNo = "";
+    private String currentEpisodeNo = "";
+    private String currentCsrfToken = "";
     private boolean currentEpisodeMarked = false;
 
     private final Handler watchHandler = new Handler(Looper.getMainLooper());
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private String notificationRequestUrl = null;
 
     private Runnable watchEpisodeRunnable;
     private Runnable playerStartSequence;
@@ -197,6 +203,10 @@ public class MainActivity extends AppCompatActivity {
         if (INFO) {
             Log.i("AniWorld", message);
         }
+    }
+
+    private void logPoster(String message) {
+        Log.i("AniWorldPoster", message);
     }
 
     private static class Show {
@@ -688,30 +698,50 @@ public class MainActivity extends AppCompatActivity {
 
                 CookieManager.getInstance().flush();
 
-                if (playerStartSequence != null) {
-                    watchHandler.removeCallbacks(playerStartSequence);
+                if (notificationRequestUrl != null
+                        && isAniWorldUrl(url)
+                        && url.contains("/animekalender")) {
+                    captureMySeriesIds(notificationRequestUrl, 0);
+                } else if (notificationRequestUrl != null
+                        && isAniWorldUrl(url)
+                        && (url.contains("/login") || url.contains("/anmelden"))) {
+                    notificationRequestUrl = null;
+                    runOnUiThread(() -> {
+                        if (!currentUrl.contains("/animekalender")) return;
+                        catalog.removeAllViews();
+                        addMessage("Für „Meine Abos“ bitte zuerst über „Account“ bei AniWorld anmelden.");
+                    });
                 }
 
-                playerStartSequence = () -> {
+                if (playerStartSequence != null) {
+                    watchHandler.removeCallbacks(playerStartSequence);
+                    playerStartSequence = null;
+                }
 
-                    if (player.getVisibility() != View.VISIBLE) {
-                        return;
-                    }
+                if (!isAniWorldUrl(url)) {
+                    playerStartSequence = () -> {
 
-                    player.requestFocus(View.FOCUS_DOWN);
+                        if (player.getVisibility() != View.VISIBLE) {
+                            return;
+                        }
 
-                    logDebug("Sende Enter für Vollbild");
-                    dispatchEnterKey();
+                        player.requestFocus(View.FOCUS_DOWN);
 
-                    watchHandler.postDelayed(() -> {
+                        logDebug("Sende Enter für Vollbild");
                         dispatchEnterKey();
-                    }, 150);
-                };
 
-                watchHandler.postDelayed(
-                        playerStartSequence,
-                        2500
-                );
+                        watchHandler.postDelayed(() -> {
+                            dispatchEnterKey();
+                        }, 150);
+                    };
+
+                    watchHandler.postDelayed(
+                            playerStartSequence,
+                            2500
+                    );
+                } else {
+                    logDebug("Überspringe automatische Enter-Tasten auf AniWorld-Seite: " + url);
+                }
 
                 view.evaluateJavascript(
                         "(function() {" +
@@ -1266,26 +1296,37 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
+        final String seriesId = currentSeriesId;
+        final String seasonNo = currentEpisodeSeasonNo;
+        final String episodeNo = currentEpisodeNo;
+        final String csrfToken = currentCsrfToken;
+        if (seriesId.isEmpty() || seasonNo.isEmpty() || episodeNo.isEmpty() || csrfToken.isEmpty()) {
+            Log.e("AniWorld", "Markieren übersprungen: Player-Metadaten oder CSRF-Token fehlen");
+            return;
+        }
+
         io.execute(() -> {
 
             try {
 
                 org.jsoup.Connection.Response response =
-                        Jsoup.connect(BASE + "/ajax/lastseen")
+                        Jsoup.connect(BASE + "/api/episodes/watched")
                                 .cookies(getCookiesFor(BASE))
                                 .userAgent(
                                         "Mozilla/5.0 (Linux; Android 10; Fire TV)"
                                 )
-                                .header(
-                                        "Content-Type",
-                                        "application/x-www-form-urlencoded; charset=UTF-8"
-                                )
+                                .header("Content-Type", "application/json")
+                                .header("X-CSRF-TOKEN", csrfToken)
                                 .header(
                                         "X-Requested-With",
                                         "XMLHttpRequest"
                                 )
                                 .referrer(BASE + "/")
-                                .data("episode", episodeId)
+                                .requestBody("{\"series_id\":" + seriesId
+                                        + ",\"season_no\":" + seasonNo
+                                        + ",\"episode_no\":" + episodeNo
+                                        + ",\"episode_id\":" + episodeId
+                                        + ",\"seen\":true}")
                                 .method(org.jsoup.Connection.Method.POST)
                                 .ignoreContentType(true)
                                 .execute();
@@ -1345,7 +1386,7 @@ public class MainActivity extends AppCompatActivity {
 
         String[][] items = {
                 {"Start", BASE + "/"},
-                {"Benachrichtigungen", BASE + "/account/notifications"},
+                {"Meine Abos", BASE + "/animekalender"},
                 {"Neue Folgen", BASE + "/neue-episoden"},
                 {"Beliebt", BASE + "/beliebte-animes"},
                 {"Alle Anime", BASE + "/animes"}
@@ -1478,7 +1519,7 @@ public class MainActivity extends AppCompatActivity {
 
         accountButton.setOnClickListener(v -> {
             PopupMenu menu = new PopupMenu(MainActivity.this, accountButton);
-            menu.getMenu().add(0, 1, 0, "AniWorld Seite aufrufen");
+            menu.getMenu().add(0, 1, 0, "Anmelden");
             menu.getMenu().add(0, 2, 1, "Check Updates");
             menu.getMenu().add(
                     0,
@@ -1829,9 +1870,12 @@ public class MainActivity extends AppCompatActivity {
 
         String lower = imageUrl.toLowerCase(Locale.ROOT);
         return (lower.startsWith("http://") || lower.startsWith("https://"))
+                && lower.contains("/media/images/channel/desktop")
                 && !lower.startsWith("data:")
                 && !lower.contains("placeholder")
                 && !lower.contains("no-image")
+                && !lower.contains("empty-backdrop")
+                && !lower.contains("/backdrop/")
                 && !lower.endsWith(".svg");
     }
 
@@ -1911,20 +1955,19 @@ public class MainActivity extends AppCompatActivity {
             return "";
         }
 
-        String title = firstNonEmpty(
-                link.attr("title"),
-                link.attr("data-title"),
-                link.attr("aria-label"),
-                link.text()
+        Element titleElement = link.selectFirst(
+                ".home-hero-title, .show-card-title, .anime-title, h1, h2, h3, [data-title]"
         );
-
+        String title = titleElement == null ? "" : firstNonEmpty(
+                titleElement.attr("data-title"), titleElement.text()
+        );
         if (title.isEmpty()) {
-
             Element img = link.selectFirst("img[alt]");
-
-            if (img != null) {
-                title = img.attr("alt").trim();
-            }
+            if (img != null) title = img.attr("alt").trim();
+        }
+        if (title.isEmpty()) {
+            title = firstNonEmpty(link.attr("data-title"), link.attr("title"),
+                    link.attr("aria-label"), link.text());
         }
 
         return cleanTitle(title);
@@ -1950,6 +1993,13 @@ public class MainActivity extends AppCompatActivity {
                 || lower.contains("/episode/");
     }
 
+    private boolean isAnimeDetailUrl(String url) {
+        if (url == null) return false;
+        String path = url.trim().replaceFirst("(?i)^https?://[^/]+", "");
+        path = canonicalizeAniWorldUrl(path);
+        return path.matches("(?i)^/anime/[^/?#]+/?(?:[?#].*)?$");
+    }
+
     private String canonicalizeAniWorldUrl(String value) {
         if (value == null) {
             return "";
@@ -1963,9 +2013,13 @@ public class MainActivity extends AppCompatActivity {
         }
 
         try {
+            String absoluteUrl = episodeUrl.trim();
+            if (absoluteUrl.startsWith("/")) {
+                absoluteUrl = resolveUrl(absoluteUrl);
+            }
             Matcher matcher = Pattern.compile(
                     "(?i)(https?://[^/]+/anime/(?:stream/)?[^/?#]+)"
-            ).matcher(episodeUrl);
+            ).matcher(absoluteUrl);
 
             if (matcher.find()) {
                 return canonicalizeAniWorldUrl(matcher.group(1));
@@ -1975,6 +2029,170 @@ public class MainActivity extends AppCompatActivity {
         }
 
         return "";
+    }
+
+    private void captureMySeriesIds(String requestUrl, int attempt) {
+        if (!requestUrl.equals(notificationRequestUrl)
+                || !requestUrl.equals(currentUrl)) return;
+
+        player.evaluateJavascript(
+                "window.CALENDAR_CFG && Array.isArray(window.CALENDAR_CFG.mySeries)"
+                        + " ? window.CALENDAR_CFG.mySeries : null",
+                value -> {
+                    if (!requestUrl.equals(notificationRequestUrl)
+                            || !requestUrl.equals(currentUrl)) return;
+
+                    JSONArray seriesIds = null;
+                    try {
+                        if (value != null && !"null".equals(value)) {
+                            seriesIds = new JSONArray(value);
+                        }
+                    } catch (Exception e) {
+                        Log.w("AniWorld", "AniWorld-Abo-IDs konnten nicht gelesen werden", e);
+                    }
+
+                    if (seriesIds != null) {
+                        notificationRequestUrl = null;
+                        if (seriesIds.length() == 0) {
+                            runOnUiThread(() -> {
+                                if (!requestUrl.equals(currentUrl)) return;
+                                catalog.removeAllViews();
+                                addMessage("In deinem AniWorld-Konto sind keine Anime abonniert.");
+                            });
+                        } else {
+                            loadNewEpisodesForSubscriptions(requestUrl, seriesIds);
+                        }
+                    } else if (attempt >= 16) {
+                        notificationRequestUrl = null;
+                        runOnUiThread(() -> {
+                            if (!requestUrl.equals(currentUrl)) return;
+                            catalog.removeAllViews();
+                            addMessage("AniWorld hat die Abo-Liste nicht bereitgestellt. Bitte prüfe, ob du in der App angemeldet bist.");
+                        });
+                    } else {
+                        mainHandler.postDelayed(
+                                () -> captureMySeriesIds(requestUrl, attempt + 1),
+                                300
+                        );
+                    }
+                }
+        );
+    }
+
+    private void loadNewEpisodesForSubscriptions(String requestUrl, JSONArray subscribedSeriesIds) {
+        Set<String> subscribed = new HashSet<>();
+        for (int i = 0; i < subscribedSeriesIds.length(); i++) {
+            String id = subscribedSeriesIds.optString(i, "");
+            if (!id.isEmpty()) subscribed.add(id);
+        }
+
+        io.execute(() -> {
+            List<Show> filtered = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            String error = null;
+            try {
+                String calendarApiUrl = BASE + "/api/calendar";
+                String calendarBody = Jsoup.connect(calendarApiUrl)
+                        .cookies(getCookiesFor(calendarApiUrl))
+                        .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+                        .timeout(15000)
+                        .ignoreContentType(true)
+                        .execute()
+                        .body();
+
+                JSONObject calendar = new JSONObject(calendarBody);
+                Map<String, String> seriesIdByAnimeUrl = new HashMap<>();
+                java.util.Iterator<String> dateKeys = calendar.keys();
+                while (dateKeys.hasNext()) {
+                    JSONArray dayEvents = calendar.optJSONArray(dateKeys.next());
+                    if (dayEvents == null) continue;
+                    for (int i = 0; i < dayEvents.length(); i++) {
+                        JSONObject event = dayEvents.optJSONObject(i);
+                        if (event == null) continue;
+                        String episodePath = event.optString("url", "");
+                        String episodeUrl = resolveUrl(episodePath);
+                        String animeUrl = getAnimeUrlFromEpisodeUrl(episodeUrl);
+                        String seriesId = event.optString("series_id", "");
+                        if (!animeUrl.isEmpty() && !seriesId.isEmpty()) {
+                            seriesIdByAnimeUrl.put(normalizeAnimeUrlKey(animeUrl), seriesId);
+                        }
+                    }
+                }
+
+                String latestUrl = BASE + "/neue-episoden";
+                Document doc = Jsoup.connect(latestUrl)
+                        .cookies(getCookiesFor(latestUrl))
+                        .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+                        .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.8")
+                        .referrer(BASE + "/")
+                        .timeout(20000)
+                        .get();
+
+                int detailPageFallbacks = 0;
+                for (Show show : extractShowsFromDocument(doc, true)) {
+                    String animeKey = normalizeAnimeUrlKey(show.url);
+                    String seriesId = seriesIdByAnimeUrl.get(animeKey);
+                    // The calendar only includes its visible date range. If a
+                    // newly released show is outside that range, read the
+                    // stable series ID from its detail page as a fallback.
+                    if (seriesId == null && detailPageFallbacks < 5) {
+                        detailPageFallbacks++;
+                        seriesId = fetchSeriesIdFromAnimePage(show.url);
+                        if (seriesId != null) {
+                            seriesIdByAnimeUrl.put(animeKey, seriesId);
+                        }
+                    }
+                    if (seriesId != null && subscribed.contains(seriesId)) {
+                        addShowIfNew(filtered, seen, show);
+                    }
+                }
+            } catch (Exception e) {
+                error = "Neue Folgen konnten nicht geladen werden: " + e.getMessage();
+            }
+
+            final String err = error;
+            final List<Show> data = filtered;
+            runOnUiThread(() -> {
+                if (!requestUrl.equals(currentUrl)) return;
+                catalog.removeAllViews();
+                currentShows.clear();
+                currentShows.addAll(data);
+                if (err != null) {
+                    addMessage(err);
+                } else if (data.isEmpty()) {
+                    addMessage("Keine neuen Folgen für deine abonnierten Anime.");
+                } else {
+                    renderShows(data);
+                }
+            });
+        });
+    }
+
+    private String normalizeAnimeUrlKey(String url) {
+        if (url == null) return "";
+        String path = url.trim().replaceFirst("(?i)^https?://[^/]+", "");
+        String canonical = canonicalizeAniWorldUrl(path)
+                .replaceFirst("[?#].*$", "")
+                .replaceAll("/+$", "");
+        return canonical.toLowerCase(Locale.ROOT);
+    }
+
+    private String fetchSeriesIdFromAnimePage(String animeUrl) {
+        if (animeUrl == null || animeUrl.isEmpty()) return null;
+        try {
+            Document animeDoc = Jsoup.connect(animeUrl)
+                    .cookies(getCookiesFor(animeUrl))
+                    .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+                    .timeout(8000)
+                    .get();
+            Matcher matcher = Pattern.compile(
+                    "(?i)[\\\"']?seriesId[\\\"']?\\s*:\\s*[\\\"']?(\\d+)"
+            ).matcher(animeDoc.html());
+            if (matcher.find()) return matcher.group(1);
+        } catch (Exception e) {
+            Log.w("AniWorld", "Serien-ID konnte nicht von der Anime-Seite gelesen werden: " + animeUrl, e);
+        }
+        return null;
     }
 
     /*
@@ -2002,7 +2220,7 @@ public class MainActivity extends AppCompatActivity {
                 String href = animeLink.attr("href").trim();
 
                 if (href.isEmpty()
-                        || isEpisodeUrl(href)) {
+                        || !isAnimeDetailUrl(href)) {
                     continue;
                 }
 
@@ -2042,7 +2260,7 @@ public class MainActivity extends AppCompatActivity {
 
                 String animeUrl = canonicalizeAniWorldUrl(animeLink.absUrl("href"));
 
-                if (animeUrl.isEmpty()) {
+                if (animeUrl.isEmpty() || !isAnimeDetailUrl(animeUrl)) {
                     continue;
                 }
 
@@ -2270,7 +2488,7 @@ public class MainActivity extends AppCompatActivity {
         for (Element a : animeLinks) {
             String href = a.attr("href").trim();
             if (href.isEmpty()
-                    || isEpisodeUrl(href)) {
+                    || !isAnimeDetailUrl(href)) {
                 continue;
             }
             String animeUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
@@ -2335,10 +2553,22 @@ public class MainActivity extends AppCompatActivity {
                 continue;
             }
 
-            Show anime = findAnimeAroundEpisode(
-                    episodeLink,
-                    doc
-            );
+            // Neue-Folgen-Zeilen verlinken direkt auf die Episode. Der
+            // Serien-Slug ist bereits im URL-Pfad; die Linkbeschriftung
+            // enthält auf dieser Seite den Anime-Namen. So sparen wir
+            // einen Detailseitenabruf pro Episodeneintrag.
+            String derivedAnimeUrl = getAnimeUrlFromEpisodeUrl(episodeUrl);
+            String linkTitle = extractAnimeTitle(episodeLink);
+            Show anime = null;
+            if (!derivedAnimeUrl.isEmpty()) {
+                String animeTitle = !linkTitle.isEmpty()
+                        && !isEpisodeNumberOnly(linkTitle)
+                        ? linkTitle
+                        : titleFromAnimeUrl(derivedAnimeUrl);
+                anime = new Show(animeTitle, derivedAnimeUrl, "");
+            } else {
+                anime = findAnimeAroundEpisode(episodeLink, doc);
+            }
 
             /*
              * Falls nur eine numerische Episoden-ID vorliegt,
@@ -2373,7 +2603,7 @@ public class MainActivity extends AppCompatActivity {
                                 animeLink.absUrl("href");
 
                         if (animeUrl.isEmpty()
-                                || animeUrl.contains("/episode/")) {
+                                || !isAnimeDetailUrl(animeUrl)) {
                             continue;
                         }
 
@@ -2427,8 +2657,6 @@ public class MainActivity extends AppCompatActivity {
                 );
                 continue;
             }
-
-            anime = enrichAnimeShow(anime);
 
             addShowIfNew(result, seen, anime);
         }
@@ -2590,6 +2818,9 @@ public class MainActivity extends AppCompatActivity {
 
                 Bitmap bitmap = null;
                 String imageUrl = show.posterUrl;
+                String imageUrlSource = imageUrl == null || imageUrl.isEmpty()
+                        ? "URL-Cache"
+                        : "Seiten-HTML";
 
                 boolean downloaded = false;
 
@@ -2604,10 +2835,21 @@ public class MainActivity extends AppCompatActivity {
                     if (imageUrl == null || imageUrl.isEmpty()) {
                         imageUrl = getCachedPosterUrl(show.url);
                     }
+                    if (!isUsablePosterUrl(imageUrl)) {
+                        if (imageUrl != null && !imageUrl.isEmpty()) {
+                            logPoster("Ungültiger Poster-Link verworfen | Anime="
+                                    + show.title + " | Quelle=" + imageUrlSource
+                                    + " | URL=" + imageUrl);
+                        }
+                        imageUrl = "";
+                    }
 
                     // 2. Nur wenn kein Link gespeichert ist,
                     // die Anime-Detailseite abrufen.
                     if (imageUrl == null || imageUrl.isEmpty()) {
+                        imageUrlSource = "Anime-Detailseite";
+                        logPoster("Suche Poster-Link auf Anime-Detailseite | Anime="
+                                + show.title + " | Seite=" + show.url);
                         imageUrl = fetchPosterUrl(show);
                     }
 
@@ -2618,6 +2860,8 @@ public class MainActivity extends AppCompatActivity {
 
                     if (imageUrl == null || imageUrl.isEmpty()) {
                         batch.failed.incrementAndGet();
+                        logPoster("Kein gültiger Kanalbild-Link gefunden | Anime="
+                                + show.title + " | URL-Quelle=" + imageUrlSource);
 
                         Log.w(
                                 "AniWorld",
@@ -2629,12 +2873,17 @@ public class MainActivity extends AppCompatActivity {
 
                     show.posterUrl = imageUrl;
                     saveCachedPosterUrl(show.url, imageUrl);
+                    logPoster("Poster-Link ausgewählt | Anime=" + show.title
+                            + " | Quelle=" + imageUrlSource
+                            + " | URL=" + imageUrl);
 
                     // 3. RAM-Cache prüfen.
                     bitmap = posterCache.get(imageUrl);
 
                     if (bitmap != null) {
                         batch.memoryHits.incrementAndGet();
+                        logPoster("Poster geladen | Anime=" + show.title
+                                + " | Bildquelle=RAM-Cache | URL=" + imageUrl);
                     }
 
                     // 4. Festplatten-Cache prüfen.
@@ -2649,6 +2898,8 @@ public class MainActivity extends AppCompatActivity {
                             if (bitmap != null) {
                                 batch.diskHits.incrementAndGet();
                                 posterCache.put(imageUrl, bitmap);
+                                logPoster("Poster geladen | Anime=" + show.title
+                                        + " | Bildquelle=Datei-Cache | URL=" + imageUrl);
                             }
                         }
                     }
@@ -2662,6 +2913,8 @@ public class MainActivity extends AppCompatActivity {
                         }
 
                         URL url = new URL(imageUrl);
+                        logPoster("Lade Poster über Netzwerk-Link | Anime="
+                                + show.title + " | URL=" + imageUrl);
 
                         HttpURLConnection connection =
                                 (HttpURLConnection) url.openConnection();
@@ -2749,6 +3002,8 @@ public class MainActivity extends AppCompatActivity {
                             if (bitmap != null) {
                                 downloaded = true;
                                 posterCache.put(imageUrl, bitmap);
+                                logPoster("Poster geladen | Anime=" + show.title
+                                        + " | Bildquelle=Netzwerk-Link | URL=" + imageUrl);
                             }
 
                         } finally {
@@ -2959,6 +3214,15 @@ public class MainActivity extends AppCompatActivity {
 
         addMessage("Lade Inhalte …");
 
+        if (url.contains("/animekalender")) {
+            notificationRequestUrl = url;
+            player.stopLoading();
+            player.setVisibility(View.GONE);
+            player.loadUrl(url);
+            return;
+        }
+        notificationRequestUrl = null;
+
         io.execute(() -> {
 
             List<Show> result = new ArrayList<>();
@@ -2979,14 +3243,9 @@ public class MainActivity extends AppCompatActivity {
                         .timeout(20000)
                         .get();
 
-                boolean includeEpisodes =
-                        url.contains("/neue-episoden")
-                                || url.contains("/account/notifications")
-                                || url.contains("/account/notification");
-
                 result = extractShowsFromDocument(
                         doc,
-                        includeEpisodes
+                        url.contains("/neue-episoden")
                 );
 
                 if (result.isEmpty()) {
@@ -3637,36 +3896,53 @@ public class MainActivity extends AppCompatActivity {
 
             try {
 
-                Document doc = Jsoup.connect(season.url)
-                        .cookies(getCookiesFor(season.url))
+                // A detail page contains only numbered links for its episode
+                // navigation. Always load the season route for the full list
+                // (which carries one episode-row per episode).
+                String episodeListUrl = season.url.replaceFirst(
+                        "(?i)/episode-\\d+/?(?:[?#].*)?$", "");
+                if (episodeListUrl.isEmpty()) episodeListUrl = season.url;
+                Log.i("AniWorldEpisode", "Lade Episodenübersicht"
+                        + " | übergeben=" + season.url
+                        + " | verwendet=" + episodeListUrl);
+
+                Document doc = Jsoup.connect(episodeListUrl)
+                        .cookies(getCookiesFor(episodeListUrl))
                         .userAgent(
                                 "Mozilla/5.0 (Linux; Android 10; Fire TV) AppleWebKit/537.36 Chrome/120 Safari/537.36"
                         )
                         .timeout(18000)
                         .get();
 
-                Element table =
-                        doc.selectFirst("table.seasonEpisodesList");
-
                 Elements links = new Elements();
-                if (table != null) {
-                    links.addAll(table.select("a[href]"));
-                }
-                links.addAll(doc.select(
-                        "a[href*=/episode/], a[href*=/episode-]"
-                ));
+                links.addAll(doc.select("a[href*=/episode/], a[href*=/episode-]"));
+                // AniWorld's current layout navigates from clickable rows;
+                // episode URLs are stored in the row's onclick attribute.
+                links.addAll(doc.select("tr.episode-row[onclick], tr[data-href], tr[data-url]"));
 
-                int selectedSeasonNumber = getSeasonNumberFromUrl(season.url);
+                int selectedSeasonNumber = getSeasonNumberFromUrl(episodeListUrl);
 
                 for (Element a : links) {
 
-                    String href = a.attr("href").trim();
-
-                    if (href.isEmpty() || !isEpisodeUrl(href)) {
+                    String href = extractEpisodeHref(a);
+                    Element debugRow = findEpisodeRow(a);
+                    String rowClasses = debugRow == null ? "<none>" : debugRow.className();
+                    Element debugTitle = debugRow == null
+                            ? null : debugRow.selectFirst(".episode-title-ger");
+                    String titleAttr = debugTitle == null ? "" : debugTitle.attr("title");
+                    String titleText = debugTitle == null ? "" : debugTitle.text();
+                    boolean upcoming = isEpisodeUpcoming(a);
+                    if (upcoming) {
+                        Log.i("AniWorldEpisode", "Übersprungen: upcoming"
+                                + " | Klasse=" + rowClasses + " | URL=" + href);
+                    }
+                    if (href.isEmpty() || !isEpisodeUrl(href) || upcoming) {
                         continue;
                     }
 
-                    String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
+                    String fullUrl = canonicalizeAniWorldUrl(
+                            href.startsWith("http") ? href : BASE + (href.startsWith("/") ? href : "/" + href)
+                    );
 
                     if (fullUrl.isEmpty()
                             || (selectedSeasonNumber >= 0
@@ -3675,14 +3951,22 @@ public class MainActivity extends AppCompatActivity {
                         continue;
                     }
 
-                    String title = extractEpisodeTitle(
-                            a,
-                            episodes.size() + 1
+                    logEpisodeRowHtml(a, fullUrl);
+
+                    String title = resolveEpisodeTitle(
+                            a, fullUrl, episodes.size() + 1
                     );
 
                     Show episode = new Show(title, fullUrl);
-                    Element tr = a.parent().parent();
-                    episode.seen = (tr != null && tr.hasClass("seen"));
+                    episode.seen = isEpisodeSeen(a);
+                    Log.i("AniWorldEpisode", "Episode gelesen"
+                            + " | Klasse=" + rowClasses
+                            + " | title-Attribut=" + titleAttr
+                            + " | title-Text=" + titleText
+                            + " | Zeilentext=" + a.text().replaceAll("\\s+", " ").trim()
+                            + " | Ergebnis=" + title
+                            + " | Gesehen=" + episode.seen
+                            + " | URL=" + fullUrl);
 
                     episodes.add(episode);
                 }
@@ -3693,7 +3977,12 @@ public class MainActivity extends AppCompatActivity {
                             doc.select("a[href*=/episode/], a[href*=/episode-]");
 
                     for (Element a : fallback) {
-                        String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
+                        if (isEpisodeUpcoming(a)) continue;
+
+                        String href = extractEpisodeHref(a);
+                        String fullUrl = canonicalizeAniWorldUrl(
+                                href.startsWith("http") ? href : BASE + (href.startsWith("/") ? href : "/" + href)
+                        );
 
                         if (fullUrl.isEmpty()
                                 || (selectedSeasonNumber >= 0
@@ -3702,21 +3991,27 @@ public class MainActivity extends AppCompatActivity {
                             continue;
                         }
 
-                        String title = extractEpisodeTitle(
-                                a,
-                                episodes.size() + 1
+                        logEpisodeRowHtml(a, fullUrl);
+
+                        String title = resolveEpisodeTitle(
+                                a, fullUrl, episodes.size() + 1
                         );
 
                         Show episode = new Show(title, fullUrl);
-                        Element tr = a.parent().parent();
-                        episode.seen = (tr != null && tr.hasClass("seen"));
+                        episode.seen = isEpisodeSeen(a);
+                        Log.i("AniWorldEpisode", "Episode gelesen (Fallback)"
+                                + " | Klasse=" + (findEpisodeRow(a) == null
+                                ? "<none>" : findEpisodeRow(a).className())
+                                + " | Ergebnis=" + title
+                                + " | Gesehen=" + episode.seen
+                                + " | URL=" + fullUrl);
 
                         episodes.add(episode);
                     }
                 }
 
                 if (episodes.isEmpty()) {
-                    error = "In dieser Staffel wurden keine Episoden gefunden.";
+                    error = "In dieser Staffel wurden keine veröffentlichten Episoden gefunden.";
                 }
 
             } catch (Exception e) {
@@ -3743,6 +4038,7 @@ public class MainActivity extends AppCompatActivity {
                         String label = episode.seen
                                 ? "✓  " + episode.title
                                 : episode.title;
+                        Log.i("AniWorldEpisode", "Beschriftung angezeigt | " + label);
 
                         addAction(
                                 label,
@@ -3775,161 +4071,184 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String extractEpisodeTitle(
-            Element link,
+            Element item,
             int fallbackNumber
     ) {
+        Element row = findEpisodeRow(item);
+        Element scope = row != null ? row : item;
 
-        String linkText = link.text().trim();
+        // Modern AniWorld markup: read only the German-title element from
+        // this episode's own row. Never search a table/container for a title.
+        Element titleElement = scope.selectFirst(".episode-title-ger");
+        String title = titleElement == null
+                ? ""
+                : cleanEpisodeTitle(firstNonEmpty(
+                        titleElement.attr("title"), titleElement.text()));
+        if (!title.isEmpty() && !isEpisodeNumberOnly(title)) return title;
 
-        String title = firstNonEmpty(
-                link.attr("title"),
-                link.attr("data-title"),
-                link.attr("aria-label")
+        // Legacy layouts have separate title elements; keep the lookup scoped
+        // to the same row and exclude the English episode-number label.
+        titleElement = scope.selectFirst(
+                ".episodeTitle, .episode-title, .episodeName, .episode-name, "
+                        + ".episode-title-de, [class*=episodeTitle], [class*=episodeName]"
         );
-
-        Element row = link;
-
-        while (row != null
-                && !"tr".equalsIgnoreCase(row.tagName())) {
-
-            row = row.parent();
+        if (titleElement != null) {
+            title = cleanEpisodeTitle(firstNonEmpty(
+                    titleElement.attr("data-title"),
+                    titleElement.attr("title"),
+                    titleElement.text()));
+            if (!title.isEmpty() && !isEpisodeNumberOnly(title)) return title;
         }
 
+        // Older links sometimes carry the actual episode title as metadata.
+        title = cleanEpisodeTitle(firstNonEmpty(
+                item.attr("data-title"), item.attr("title"), item.attr("aria-label")));
+        if (!title.isEmpty() && !isEpisodeNumberOnly(title)) return title;
+
+        Element numberElement = scope.selectFirst(".episode-number-cell");
+        String number = numberElement == null ? "" : numberElement.text().trim();
+        if (number.isEmpty()) {
+            Matcher matcher = Pattern.compile("(?i)/episode-(\\d+)|/episode/(\\d+)")
+                    .matcher(extractEpisodeHref(item));
+            if (matcher.find()) number = firstNonEmpty(matcher.group(1), matcher.group(2));
+        }
+        if (number.isEmpty()) number = String.valueOf(fallbackNumber);
+        return "Episode " + number;
+    }
+
+    private String resolveEpisodeTitle(Element item, String episodeUrl, int fallbackNumber) {
+        String title = extractEpisodeTitle(item, fallbackNumber);
+        if (!isEpisodeNumberOnly(title)) return title;
+
+        // The episode navigation on a detail page contains only episode
+        // numbers. Fetch that exact episode page and read its own heading.
+        String pageTitle = fetchEpisodePageTitle(episodeUrl);
+        return pageTitle.isEmpty() ? title : pageTitle;
+    }
+
+    private String fetchEpisodePageTitle(String episodeUrl) {
+        try {
+            Document episodeDoc = Jsoup.connect(episodeUrl)
+                    .cookies(getCookiesFor(episodeUrl))
+                    .userAgent("Mozilla/5.0 (Linux; Android 10; Fire TV) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+                    .timeout(8000)
+                    .get();
+            Element titleElement = episodeDoc.selectFirst(".episode-title__main");
+            if (titleElement == null) {
+                Log.w("AniWorldEpisode", "Kein .episode-title__main gefunden | URL=" + episodeUrl);
+                return "";
+            }
+            String title = cleanEpisodeTitle(firstNonEmpty(
+                    titleElement.attr("title"), titleElement.text()));
+            Element heading = titleElement.parent();
+            Log.i("AniWorldEpisodeHtml", "Titel aus .episode-title__main"
+                    + " | Ergebnis=" + title
+                    + " | URL=" + episodeUrl
+                    + "\n" + (heading == null ? titleElement.outerHtml() : heading.outerHtml()));
+            return title;
+        } catch (Exception e) {
+            Log.w("AniWorldEpisode", "Episodentitel konnte nicht von der Episodenseite gelesen werden"
+                    + " | URL=" + episodeUrl + " | Fehler=" + e.getMessage());
+            return "";
+        }
+    }
+
+    private String cleanEpisodeTitle(String value) {
+        return value == null ? "" : value.replaceAll("\\s+", " ").trim();
+    }
+
+    private String extractEpisodeHref(Element item) {
+        String href = item.attr("href").trim();
+        if (!href.isEmpty()) return href;
+        href = firstNonEmpty(item.attr("data-href"), item.attr("data-url"));
+        if (!href.isEmpty()) return href;
+        Matcher matcher = Pattern.compile(
+                "(?i)window\\.location(?:\\.href)?\\s*=\\s*['\\\"]([^'\\\"]+)['\\\"]"
+        ).matcher(item.attr("onclick"));
+        return matcher.find() ? matcher.group(1).trim() : "";
+    }
+
+    private boolean isEpisodeSeen(Element item) {
+        Element candidate = item;
+        for (int depth = 0; candidate != null && depth < 7; depth++, candidate = candidate.parent()) {
+            if (hasSeenMarker(candidate)) return true;
+
+            String classes = candidate.className().toLowerCase(Locale.ROOT);
+            boolean episodeContainer = "tr".equalsIgnoreCase(candidate.tagName())
+                    || classes.contains("episode")
+                    || candidate.hasAttr("data-href")
+                    || candidate.hasAttr("data-url");
+            if (episodeContainer
+                    && !candidate.select(".seen, .watched, .viewed, .is-seen, .is-watched, "
+                    + "[data-seen=true], [data-watched=true], [aria-checked=true]").isEmpty()) {
+                return true;
+            }
+            if (episodeContainer && containsSeenLabel(candidate)) return true;
+        }
+        return false;
+    }
+
+    private boolean isEpisodeUpcoming(Element item) {
+        Element row = findEpisodeRow(item);
         if (row != null) {
-
-            Element titleElement = row.selectFirst(
-                    ".episodeTitle, .episode-title, .episodeName, .episode-name, "
-                            + "[class*=episodeTitle], [class*=episodeName], [data-title]"
-            );
-
-            if (titleElement != null
-                    && titleElement != link) {
-
-                String rowTitle = firstNonEmpty(
-                        titleElement.attr("data-title"),
-                        titleElement.attr("title"),
-                        titleElement.text()
-                );
-
-                if (!rowTitle.isEmpty()
-                        && !isEpisodeNumberOnly(rowTitle)) {
-
-                    title = rowTitle;
-                }
-            }
-
-            if (title.isEmpty()
-                    || isEpisodeNumberOnly(title)) {
-
-                Elements cells = row.select("td");
-
-                int linkCellIndex = -1;
-
-                for (int i = 0; i < cells.size(); i++) {
-
-                    Element cellLink =
-                            cells.get(i).selectFirst("a[href]");
-
-                    if (cellLink != null
-                            && cellLink.equals(link)) {
-
-                        linkCellIndex = i;
-                        break;
-                    }
-                }
-
-                if (linkCellIndex >= 0) {
-
-                    for (int i = linkCellIndex + 1;
-                         i < cells.size();
-                         i++) {
-
-                        Element cell = cells.get(i);
-
-                        String candidate = firstNonEmpty(
-                                cell.attr("data-title"),
-                                cell.attr("title"),
-                                cell.text()
-                        );
-
-                        if (!candidate.isEmpty()
-                                && !isEpisodeNumberOnly(candidate)) {
-
-                            title = candidate;
-                            break;
-                        }
-                    }
-                }
-
-                if (title.isEmpty()
-                        || isEpisodeNumberOnly(title)) {
-
-                    for (Element cell : cells) {
-
-                        String candidate = cell.text().trim();
-
-                        if (!candidate.isEmpty()
-                                && !isEpisodeNumberOnly(candidate)
-                                && !candidate.equals(linkText)) {
-
-                            title = candidate;
-                            break;
-                        }
-                    }
-                }
+            for (String token : row.className().toLowerCase(Locale.ROOT).split("\\s+")) {
+                if (token.equals("upcoming")) return true;
             }
         }
+        return false;
+    }
 
-        if (title.isEmpty()
-                || isEpisodeNumberOnly(title)) {
-
-            if (!linkText.isEmpty()
-                    && !isEpisodeNumberOnly(linkText)) {
-
-                title = linkText;
+    private Element findEpisodeRow(Element item) {
+        Element row = item;
+        for (int depth = 0; row != null && depth < 8; depth++, row = row.parent()) {
+            String classes = row.className().toLowerCase(Locale.ROOT);
+            if ("tr".equalsIgnoreCase(row.tagName()) && classes.contains("episode-row")) {
+                return row;
             }
         }
+        return null;
+    }
 
-        if (title.isEmpty()
-                || isEpisodeNumberOnly(title)) {
-
-            String number =
-                    linkText.replaceAll("[^0-9]", "");
-
-            if (number.isEmpty()) {
-
-                java.util.regex.Matcher matcher =
-                        java.util.regex.Pattern
-                                .compile("(?i)/episode-(\\d+)|/episode/(\\d+)")
-                                .matcher(link.attr("href"));
-
-                if (matcher.find()) {
-                    number = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
-                }
-            }
-
-            if (number.isEmpty()) {
-                number = String.valueOf(fallbackNumber);
-            }
-
-            return "Episode " + number;
+    private void logEpisodeRowHtml(Element item, String episodeUrl) {
+        Element row = findEpisodeRow(item);
+        String html = (row != null ? row : item).outerHtml();
+        int chunkSize = 2000;
+        int partCount = Math.max(1, (html.length() + chunkSize - 1) / chunkSize);
+        for (int part = 0; part < partCount; part++) {
+            int start = part * chunkSize;
+            int end = Math.min(html.length(), start + chunkSize);
+            Log.i("AniWorldEpisodeHtml", "URL=" + episodeUrl
+                    + " | HTML-Teil=" + (part + 1) + "/" + partCount
+                    + "\n" + html.substring(start, end));
         }
+    }
 
-        if (isEpisodeNumberOnly(linkText)
-                && !title.toLowerCase(Locale.ROOT)
-                .startsWith("episode ")
-                && !title.toLowerCase(Locale.ROOT)
-                .startsWith("folge ")) {
+    private boolean hasSeenMarker(Element element) {
+        String classes = element.className().toLowerCase(Locale.ROOT);
+        for (String token : classes.split("\\s+")) {
+            if (token.equals("seen") || token.equals("watched") || token.equals("viewed")
+                    || token.equals("is-seen") || token.equals("is-watched")
+                    || token.endsWith("-seen") || token.endsWith("-watched")
+                    || token.endsWith("-viewed")) return true;
+        }
+        for (String attr : new String[]{"data-seen", "data-watched", "data-viewed", "data-status", "aria-checked"}) {
+            String value = element.attr(attr).trim();
+            if ("true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value)
+                    || "seen".equalsIgnoreCase(value) || "watched".equalsIgnoreCase(value)
+                    || "viewed".equalsIgnoreCase(value)) return true;
+        }
+        return false;
+    }
 
-            String number =
-                    linkText.replaceAll("[^0-9]", "");
-
-            if (!number.isEmpty()) {
-                return "Episode " + number + " – " + title;
+    private boolean containsSeenLabel(Element container) {
+        for (Element marker : container.select("[aria-label], [title]")) {
+            String label = (marker.attr("aria-label") + " " + marker.attr("title"))
+                    .toLowerCase(Locale.ROOT);
+            if (label.contains("gesehen") || label.contains("watched") || label.contains("seen")) {
+                return true;
             }
         }
-
-        return title.replaceAll("\\s+", " ").trim();
+        return false;
     }
 
     private String firstNonEmpty(String... values) {
@@ -3966,6 +4285,10 @@ public class MainActivity extends AppCompatActivity {
         cancelEpisodeWatchTimer();
 
         currentEpisodeId = null;
+        currentSeriesId = "";
+        currentEpisodeSeasonNo = "";
+        currentEpisodeNo = "";
+        currentCsrfToken = "";
         currentEpisodeMarked = false;
         selectedEpisode = episode;
 
@@ -4003,6 +4326,16 @@ public class MainActivity extends AppCompatActivity {
                         .timeout(20000)
                         .get();
 
+                Element playerMeta = doc.getElementById("player-meta");
+                if (playerMeta != null) {
+                    currentEpisodeId = firstNonEmpty(playerMeta.attr("data-episode-id"));
+                    currentSeriesId = playerMeta.attr("data-series-id").trim();
+                    currentEpisodeSeasonNo = playerMeta.attr("data-season-no").trim();
+                    currentEpisodeNo = playerMeta.attr("data-episode-no").trim();
+                }
+                Element csrfElement = doc.selectFirst("meta[name=csrf-token]");
+                currentCsrfToken = csrfElement != null ? csrfElement.attr("content").trim() : "";
+
                 Element episodeTitleElement =
                         doc.selectFirst(
                                 ".hosterSiteTitle[data-episode-id], " +
@@ -4016,6 +4349,7 @@ public class MainActivity extends AppCompatActivity {
                                 .attr("data-episode-id")
                                 .trim()
                                 : "";
+                if (parsedEpisodeId.isEmpty()) parsedEpisodeId = currentEpisodeId;
 
                 /*
                  * AniWorld V2 (Dezember 2026) liefert Hoster als Buttons:
@@ -5083,6 +5417,21 @@ public class MainActivity extends AppCompatActivity {
         player.onResume();
 
         player.loadUrl(url);
+    }
+
+    private boolean isAniWorldUrl(String url) {
+        String baseHost = Uri.parse(BASE).getHost();
+        String host = Uri.parse(url).getHost();
+
+        if (baseHost == null || host == null) {
+            return false;
+        }
+
+        String normalizedBaseHost = baseHost.toLowerCase(Locale.ROOT);
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+
+        return normalizedHost.equals(normalizedBaseHost)
+                || normalizedHost.endsWith("." + normalizedBaseHost);
     }
 
     private void showCatalog() {
