@@ -13,7 +13,6 @@ import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.Signature;
 import android.net.Uri;
 import android.provider.Settings;
 import android.graphics.Bitmap;
@@ -99,6 +98,8 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String BASE = "https://aniworld.to";
     private static final String UPDATE_METADATA_URL =
+            "https://raw.githubusercontent.com/AquatoJL/AniWorld-Android-App/main/app/release/output-metadata.json";
+    private static final String UPDATE_APK_METADATA_URL =
             "https://api.github.com/repos/AquatoJL/AniWorld-Android-App/contents/app/release/app-release.apk?ref=main";
     private static final int REQUEST_INSTALL_PERMISSION = 7101;
     private static final int REQUEST_INSTALL_APK = 7102;
@@ -822,7 +823,6 @@ public class MainActivity extends AppCompatActivity {
         });
 
         loadCatalog(BASE + "/", "Start");
-        checkForAppUpdate();
     }
 
     // ---------------------------------------------------------
@@ -830,39 +830,74 @@ public class MainActivity extends AppCompatActivity {
     // ---------------------------------------------------------
 
     private void checkForAppUpdate() {
-        checkForAppUpdate(false);
-    }
-
-    private void checkForAppUpdate(boolean manual) {
-        if (manual) {
-            Toast.makeText(
-                    this,
-                    "Suche nach Updates …",
-                    Toast.LENGTH_SHORT
-            ).show();
-        }
+        Toast.makeText(this, "Prüfe, ob ein Update installierbar ist …", Toast.LENGTH_SHORT).show();
 
         updateExecutor.execute(() -> {
             File updateFile = null;
 
             try {
                 JSONObject metadata = requestUpdateMetadata();
-                String remoteSha = metadata.optString("sha", "");
-                String downloadUrl = metadata.optString("download_url", "");
-                long expectedSize = metadata.optLong("size", -1);
+                String manifestPackage = metadata.optString("applicationId", "");
+                String variantName = metadata.optString("variantName", "");
+                long manifestMinSdk = metadata.optLong("minSdkVersionForDexing", -1);
+                JSONArray elements = metadata.optJSONArray("elements");
+                JSONObject releaseElement = elements == null || elements.length() == 0
+                        ? null : elements.optJSONObject(0);
+                long manifestVersionCode = releaseElement == null
+                        ? -1 : releaseElement.optLong("versionCode", -1);
+                String outputFile = releaseElement == null
+                        ? "" : releaseElement.optString("outputFile", "");
 
-                if (remoteSha.isEmpty()
+                if (!getPackageName().equals(manifestPackage)
+                        || !"release".equalsIgnoreCase(variantName)
+                        || !"app-release.apk".equals(outputFile)
+                        || manifestVersionCode <= 0
+                        || manifestMinSdk <= 0) {
+                    throw new IOException("output-metadata.json fehlt oder passt nicht zur Release-APK");
+                }
+
+                if (manifestMinSdk > android.os.Build.VERSION.SDK_INT) {
+                    showUpdateMessage("Dieses Update benötigt eine neuere Android-Version.");
+                    return;
+                }
+
+                PackageManager packageManager = getPackageManager();
+                int packageFlags = 0;
+                PackageInfo installedPackage = packageManager.getPackageInfo(
+                        getPackageName(), packageFlags);
+                long installedVersionCode = installedPackage.getLongVersionCode();
+                if (manifestVersionCode <= installedVersionCode) {
+                    showUpdateMessage("Keine installierbare neuere Version (installiert: "
+                            + installedVersionCode + ", angeboten: " + manifestVersionCode + ").");
+                    return;
+                }
+
+                JSONObject apkMetadata = requestApkFileMetadata();
+                String downloadUrl = apkMetadata.optString("download_url", "");
+                String expectedBlobSha = apkMetadata.optString("sha", "");
+                long expectedSize = apkMetadata.optLong("size", -1);
+                if (!expectedBlobSha.matches("(?i)[0-9a-f]{40}")
                         || expectedSize <= 0
                         || expectedSize > MAX_UPDATE_APK_SIZE
                         || !isTrustedUpdateUrl(downloadUrl)) {
-                    throw new IOException("Ungültige GitHub-Update-Metadaten");
+                    throw new IOException("GitHub-APK-Metadaten fehlen oder sind ungültig");
                 }
 
-                SharedPreferences preferences =
-                        getSharedPreferences("app_update", MODE_PRIVATE);
-                if (!manual && remoteSha.equals(
-                        preferences.getString("last_checked_sha", "")
-                )) {
+                if (android.os.Build.VERSION.SDK_INT >= 26
+                        && !packageManager.canRequestPackageInstalls()) {
+                    runOnUiThread(() -> {
+                        getSharedPreferences("app_update", MODE_PRIVATE)
+                                .edit().putBoolean("retry_update_after_permission", true).apply();
+                        Intent settingsIntent = new Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName()));
+                        try {
+                            startActivityForResult(settingsIntent, REQUEST_INSTALL_PERMISSION);
+                        } catch (Exception e) {
+                            Log.e("AniWorldUpdate", "Installations-Einstellungen nicht verfügbar", e);
+                            showUpdateMessage("Installation unbekannter Apps für AniWorld erlauben.");
+                        }
+                    });
                     return;
                 }
 
@@ -874,89 +909,30 @@ public class MainActivity extends AppCompatActivity {
                 updateFile = new File(updateDirectory, "aniworld-update.apk");
                 downloadUpdateApk(downloadUrl, updateFile, expectedSize);
 
-                String downloadedSha = computeGitHubBlobSha1(updateFile);
-                boolean blobShaMatches =
-                        remoteSha.equalsIgnoreCase(downloadedSha);
-                if (!blobShaMatches) {
-                    Log.w(
-                            "AniWorldUpdate",
-                            "GitHub-Blob-SHA weicht ab; prüfe Paket, Version "
-                                    + "und Signatur der APK. GitHub: "
-                                    + remoteSha + " | Download: " + downloadedSha
-                    );
+                String downloadedBlobSha = computeGitHubBlobSha1(updateFile);
+                if (!expectedBlobSha.equalsIgnoreCase(downloadedBlobSha)) {
+                    throw new IOException("APK-Prüfsumme stimmt nicht mit GitHub überein");
                 }
 
-                PackageManager packageManager = getPackageManager();
-                int packageFlags = PackageManager.GET_SIGNING_CERTIFICATES;
                 PackageInfo remotePackage = packageManager.getPackageArchiveInfo(
                         updateFile.getAbsolutePath(),
                         packageFlags
                 );
-                PackageInfo installedPackage = packageManager.getPackageInfo(
-                        getPackageName(),
-                        packageFlags
-                );
 
                 if (remotePackage == null
-                        || !getPackageName().equals(remotePackage.packageName)) {
-                    throw new IOException("Die APK gehört nicht zu AniWorld");
-                }
-
-                if (remotePackage.getLongVersionCode()
-                        <= installedPackage.getLongVersionCode()) {
-                    preferences.edit()
-                            .putString("last_checked_sha", remoteSha)
-                            .apply();
-                    updateFile.delete();
-                    if (manual) {
-                        runOnUiThread(() -> Toast.makeText(
-                                MainActivity.this,
-                                "Keine Updates verfügbar (installiert: "
-                                        + installedPackage.getLongVersionCode()
-                                        + ", GitHub: "
-                                        + remotePackage.getLongVersionCode()
-                                        + ").",
-                                Toast.LENGTH_SHORT
-                        ).show());
-                    }
-                    return;
-                }
-
-                Set<String> remoteCertificates =
-                        getSigningCertificateIds(remotePackage);
-                Set<String> installedCertificates =
-                        getSigningCertificateIds(installedPackage);
-                if (remoteCertificates.isEmpty()
-                        || installedCertificates.isEmpty()
-                        || !remoteCertificates.equals(installedCertificates)) {
-                    preferences.edit()
-                            .putString("last_checked_sha", remoteSha)
-                            .apply();
-                    updateFile.delete();
-                    runOnUiThread(() -> Toast.makeText(
-                            MainActivity.this,
-                            "Das Update ist mit einem anderen Schlüssel signiert.",
-                            Toast.LENGTH_LONG
-                    ).show());
-                    return;
-                }
-
-                if (!blobShaMatches) {
-                    Log.i(
-                            "AniWorldUpdate",
-                            "APK trotz abweichendem Blob-SHA anhand von "
-                                    + "Paketname, Version und Signatur verifiziert"
-                    );
+                        || !getPackageName().equals(remotePackage.packageName)
+                        || remotePackage.getLongVersionCode() != manifestVersionCode
+                        || remotePackage.applicationInfo == null
+                        || remotePackage.applicationInfo.minSdkVersion > android.os.Build.VERSION.SDK_INT) {
+                    throw new IOException("APK passt nicht zu output-metadata.json oder diesem Gerät");
                 }
 
                 File verifiedUpdateFile = updateFile;
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(
-                                MainActivity.this,
-                                "Update verfügbar – Installation wird gestartet.",
-                                Toast.LENGTH_SHORT
-                        ).show();
+                        Toast.makeText(MainActivity.this,
+                                "Update ist installierbar – Installation wird geöffnet.",
+                                Toast.LENGTH_SHORT).show();
                         installDownloadedUpdate(verifiedUpdateFile);
                     }
                 });
@@ -965,26 +941,32 @@ public class MainActivity extends AppCompatActivity {
                     updateFile.delete();
                 }
                 Log.w("AniWorldUpdate", "Update-Prüfung fehlgeschlagen", e);
-                if (manual) {
-                    runOnUiThread(() -> Toast.makeText(
-                            MainActivity.this,
-                            "Update-Prüfung fehlgeschlagen: "
-                                    + e.getMessage(),
-                            Toast.LENGTH_LONG
-                    ).show());
-                }
+                showUpdateMessage("Update nicht installierbar: " + e.getMessage());
             }
         });
     }
 
+    private void showUpdateMessage(String message) {
+        runOnUiThread(() -> Toast.makeText(
+                MainActivity.this, message, Toast.LENGTH_LONG).show());
+    }
+
     private JSONObject requestUpdateMetadata() throws Exception {
+        return requestJsonFromUrl(UPDATE_METADATA_URL, "application/json");
+    }
+
+    private JSONObject requestApkFileMetadata() throws Exception {
+        return requestJsonFromUrl(UPDATE_APK_METADATA_URL, "application/vnd.github+json");
+    }
+
+    private JSONObject requestJsonFromUrl(String requestUrl, String acceptHeader) throws Exception {
         HttpURLConnection connection =
-                (HttpURLConnection) new URL(UPDATE_METADATA_URL).openConnection();
+                (HttpURLConnection) new URL(requestUrl).openConnection();
         connection.setRequestMethod("GET");
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(20000);
         connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("Accept", "application/vnd.github+json");
+        connection.setRequestProperty("Accept", acceptHeader);
         connection.setRequestProperty("User-Agent", "AniWorld-Android-App");
 
         try {
@@ -1084,11 +1066,8 @@ public class MainActivity extends AppCompatActivity {
 
     private String computeGitHubBlobSha1(File file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
-        digest.update(
-                ("blob " + file.length() + "\0")
-                        .getBytes(java.nio.charset.StandardCharsets.US_ASCII)
-        );
-
+        digest.update(("blob " + file.length() + "\0")
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         try (InputStream input = new java.io.FileInputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
             int count;
@@ -1103,26 +1082,6 @@ public class MainActivity extends AppCompatActivity {
             result.append(String.format(Locale.ROOT, "%02x", value & 0xff));
         }
         return result.toString();
-    }
-
-    private Set<String> getSigningCertificateIds(PackageInfo packageInfo)
-            throws Exception {
-        Set<String> certificateIds = new HashSet<>();
-        if (packageInfo.signingInfo == null) {
-            return certificateIds;
-        }
-
-        Signature[] signatures = packageInfo.signingInfo.getApkContentsSigners();
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        for (Signature signature : signatures) {
-            byte[] hash = digest.digest(signature.toByteArray());
-            StringBuilder id = new StringBuilder(hash.length * 2);
-            for (byte value : hash) {
-                id.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-            }
-            certificateIds.add(id.toString());
-        }
-        return certificateIds;
     }
 
     private void installDownloadedUpdate(File apkFile) {
@@ -1189,15 +1148,19 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        SharedPreferences preferences =
-                getSharedPreferences("app_update", MODE_PRIVATE);
+        SharedPreferences preferences = getSharedPreferences("app_update", MODE_PRIVATE);
         String pendingPath = preferences.getString("pending_apk", "");
+        boolean retryUpdate = preferences.getBoolean("retry_update_after_permission", false);
         preferences.edit().remove("pending_apk").apply();
+        preferences.edit().remove("retry_update_after_permission").apply();
 
         if (android.os.Build.VERSION.SDK_INT >= 26
-                && getPackageManager().canRequestPackageInstalls()
-                && !pendingPath.isEmpty()) {
-            launchPackageInstaller(new File(pendingPath));
+                && getPackageManager().canRequestPackageInstalls()) {
+            if (!pendingPath.isEmpty()) {
+                launchPackageInstaller(new File(pendingPath));
+            } else if (retryUpdate) {
+                checkForAppUpdate();
+            }
         } else {
             Toast.makeText(
                     this,
@@ -1533,7 +1496,7 @@ public class MainActivity extends AppCompatActivity {
                         openPlayer(BASE + "/account");
                         return true;
                     case 2:
-                        checkForAppUpdate(true);
+                        checkForAppUpdate();
                         return true;
                     case 3:
                         downloadAllPosters();
@@ -3780,6 +3743,22 @@ public class MainActivity extends AppCompatActivity {
                     String lowerHref =
                             href.toLowerCase(Locale.ROOT);
 
+                    if (!lowerHref.contains("/filme")) {
+                        Matcher seasonMatcher = Pattern.compile(
+                                "(?i)/(?:staffel-|season-)(\\d+)"
+                        ).matcher(href);
+                        String seasonNumber = seasonPill;
+                        if (seasonNumber.isEmpty() && seasonMatcher.find()) {
+                            seasonNumber = seasonMatcher.group(1);
+                        }
+                        if (!seasonNumber.isEmpty()
+                                && (title.isEmpty()
+                                || title.matches("\\d+")
+                                || title.matches("(?i)^Staffel\\s+\\d+$"))) {
+                            title = "Staffel " + seasonNumber;
+                        }
+                    }
+
                     boolean seasonLink =
                             !seasonPill.isEmpty()
                                     || lowerHref.matches(".*?/staffel-\\d+/?(?:[?#].*)?$")
@@ -4012,6 +3991,10 @@ public class MainActivity extends AppCompatActivity {
 
                 if (episodes.isEmpty()) {
                     error = "In dieser Staffel wurden keine veröffentlichten Episoden gefunden.";
+                } else {
+                    Collections.sort(episodes, (left, right) -> Integer.compare(
+                            getEpisodeNumberFromUrl(left.url),
+                            getEpisodeNumberFromUrl(right.url)));
                 }
 
             } catch (Exception e) {
@@ -4070,6 +4053,19 @@ public class MainActivity extends AppCompatActivity {
         return getSeasonNumberFromUrl(url);
     }
 
+    private int getEpisodeNumberFromUrl(String url) {
+        if (url == null) return Integer.MAX_VALUE;
+        Matcher matcher = Pattern.compile(
+                "(?i)/episode-(\\d+)(?:[/?#]|$)|/episode/(\\d+)(?:[/?#]|$)"
+        ).matcher(url);
+        if (!matcher.find()) return Integer.MAX_VALUE;
+        try {
+            return Integer.parseInt(firstNonEmpty(matcher.group(1), matcher.group(2)));
+        } catch (NumberFormatException ignored) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
     private String extractEpisodeTitle(
             Element item,
             int fallbackNumber
@@ -4118,12 +4114,53 @@ public class MainActivity extends AppCompatActivity {
 
     private String resolveEpisodeTitle(Element item, String episodeUrl, int fallbackNumber) {
         String title = extractEpisodeTitle(item, fallbackNumber);
-        if (!isEpisodeNumberOnly(title)) return title;
+        if (!isEpisodeNumberOnly(title)) {
+            return formatEpisodeListTitle(item, episodeUrl, title, fallbackNumber);
+        }
+
+        // A season episode-row is already a complete list entry, even when
+        // AniWorld has not assigned its German title yet. Keep "Episode N"
+        // visible instead of blocking the entire list on a detail-page fetch.
+        if (findEpisodeRow(item) != null) {
+            Log.i("AniWorldEpisode", "Kein Episodentitel in episode-row; zeige Nummer"
+                    + " | Titel=" + title + " | URL=" + episodeUrl);
+            return formatEpisodeListTitle(item, episodeUrl, title, fallbackNumber);
+        }
 
         // The episode navigation on a detail page contains only episode
         // numbers. Fetch that exact episode page and read its own heading.
         String pageTitle = fetchEpisodePageTitle(episodeUrl);
-        return pageTitle.isEmpty() ? title : pageTitle;
+        return formatEpisodeListTitle(
+                item, episodeUrl, pageTitle.isEmpty() ? title : pageTitle, fallbackNumber);
+    }
+
+    private String formatEpisodeListTitle(
+            Element item,
+            String episodeUrl,
+            String title,
+            int fallbackNumber
+    ) {
+        Element row = findEpisodeRow(item);
+        Element numberElement = row == null ? null : row.selectFirst(".episode-number-cell");
+        String number = numberElement == null ? "" : numberElement.text().trim();
+        if (number.isEmpty()) {
+            Matcher matcher = Pattern.compile("(?i)/episode-(\\d+)|/episode/(\\d+)")
+                    .matcher(episodeUrl == null ? "" : episodeUrl);
+            if (matcher.find()) number = firstNonEmpty(matcher.group(1), matcher.group(2));
+        }
+        if (number.isEmpty()) number = String.valueOf(fallbackNumber);
+
+        String prefix = "Episode " + number;
+        String cleanedTitle = cleanEpisodeTitle(title);
+        Matcher alreadyPrefixed = Pattern.compile(
+                "(?i)^(?:episode|folge)\\s*\\d+\\s*(?:[-–—:]\\s*(.*))?$")
+                .matcher(cleanedTitle);
+        if (alreadyPrefixed.matches()) {
+            String suffix = cleanEpisodeTitle(alreadyPrefixed.group(1));
+            return suffix.isEmpty() ? prefix : prefix + " – " + suffix;
+        }
+        if (cleanedTitle.isEmpty() || isEpisodeNumberOnly(cleanedTitle)) return prefix;
+        return prefix + " – " + cleanedTitle;
     }
 
     private String fetchEpisodePageTitle(String episodeUrl) {
@@ -4189,11 +4226,28 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean isEpisodeUpcoming(Element item) {
-        Element row = findEpisodeRow(item);
-        if (row != null) {
-            for (String token : row.className().toLowerCase(Locale.ROOT).split("\\s+")) {
-                if (token.equals("upcoming")) return true;
+        Element current = item;
+        for (int depth = 0; current != null && depth < 10; depth++, current = current.parent()) {
+            String classes = current.className().toLowerCase(Locale.ROOT);
+            for (String token : classes.split("\\s+")) {
+                if ("upcoming".equals(token)) return true;
             }
+
+            for (String attribute : new String[]{"data-status", "data-state", "data-release-status"}) {
+                if ("upcoming".equalsIgnoreCase(current.attr(attribute).trim())) return true;
+            }
+
+            // Once we reach this episode's own row, don't inspect surrounding
+            // page containers that may carry unrelated classes.
+            if ("tr".equalsIgnoreCase(current.tagName())
+                    && hasClassToken(classes, "episode-row")) break;
+        }
+        return false;
+    }
+
+    private boolean hasClassToken(String classes, String expected) {
+        for (String token : classes.split("\\s+")) {
+            if (expected.equals(token)) return true;
         }
         return false;
     }
