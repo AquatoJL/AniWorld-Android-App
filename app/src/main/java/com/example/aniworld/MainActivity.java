@@ -2236,7 +2236,8 @@ public class MainActivity extends AppCompatActivity {
                 if (isUsablePosterUrl(jsonImage)) {
                     return jsonImage;
                 }
-            }        }
+            }
+        }
 
         for (Element img : doc.select("main img, article img, [class*=anime] img, [class*=series] img")) {
             imageUrl = extractPosterUrl(img);
