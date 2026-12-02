@@ -271,7 +271,7 @@ public class MainActivity extends AppCompatActivity {
 
     private String getCachedPosterUrl(String animeUrl) {
         SharedPreferences prefs = getSharedPreferences(
-                "poster_urls",
+                "poster_urls_v2",
                 MODE_PRIVATE
         );
 
@@ -285,7 +285,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         SharedPreferences prefs = getSharedPreferences(
-                "poster_urls",
+                "poster_urls_v2",
                 MODE_PRIVATE
         );
 
@@ -2657,7 +2657,17 @@ public class MainActivity extends AppCompatActivity {
                             connection.setRequestMethod("GET");
                             connection.setRequestProperty(
                                     "User-Agent",
-                                    "Mozilla/5.0"
+                                    "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+                            );
+                            connection.setRequestProperty(
+                                    "Accept",
+                                    "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+                            );
+                            connection.setRequestProperty(
+                                    "Referer",
+                                    show.url == null || show.url.isEmpty()
+                                            ? BASE + "/"
+                                            : show.url
                             );
 
                             connection.connect();
