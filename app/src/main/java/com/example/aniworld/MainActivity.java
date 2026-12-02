@@ -1348,7 +1348,7 @@ public class MainActivity extends AppCompatActivity {
                 {"Benachrichtigungen", BASE + "/account/notifications"},
                 {"Neue Folgen", BASE + "/neue-episoden"},
                 {"Beliebt", BASE + "/beliebte-animes"},
-                {"Alle Anime", BASE + "/animes-alphabet"}
+                {"Alle Anime", BASE + "/animes"}
         };
 
         LinearLayout accountNavigation = findViewById(R.id.accountNavigation);
@@ -2866,7 +2866,7 @@ public class MainActivity extends AppCompatActivity {
 
         io.execute(() -> {
             try {
-                String catalogUrl = BASE + "/animes-alphabet";
+                String catalogUrl = BASE + "/animes";
                 Document doc = Jsoup.connect(catalogUrl)
                         .cookies(getCookiesFor(catalogUrl))
                         .userAgent(
@@ -3005,7 +3005,7 @@ public class MainActivity extends AppCompatActivity {
         String searchQuery = normalizeSearch(query);
 
         if (searchQuery.isEmpty()) {
-            loadCatalog(BASE + "/animes-alphabet", "Alle Anime");
+            loadCatalog(BASE + "/animes", "Alle Anime");
             return;
         }
 
@@ -3013,7 +3013,7 @@ public class MainActivity extends AppCompatActivity {
         closeSearch();
         level = 0;
 
-        currentUrl = BASE + "/animes-alphabet";
+        currentUrl = BASE + "/animes";
         currentTitle = "Suche: " + query;
 
         sectionTitle.setText(currentTitle);
@@ -3031,8 +3031,8 @@ public class MainActivity extends AppCompatActivity {
 
             try {
 
-                Document doc = Jsoup.connect(BASE + "/animes-alphabet")
-                        .cookies(getCookiesFor(BASE + "/animes-alphabet"))
+                Document doc = Jsoup.connect(BASE + "/animes")
+                        .cookies(getCookiesFor(BASE + "/animes"))
                         .userAgent(
                                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
                         )
@@ -3473,13 +3473,11 @@ public class MainActivity extends AppCompatActivity {
                         .get();
 
                 Elements seasons =
-                        doc.select(".hosterSiteDirectNav a[href]");
-
-                if (seasons.isEmpty()) {
-                    seasons = doc.select(
-                            "a[href*=/staffel], a[href*=/filme]"
-                    );
-                }
+                        doc.select(
+                                ".hosterSiteDirectNav a[href], " +
+                                "a[href*=/staffel], a[href*=/filme], " +
+                                "a[href*=/season-]"
+                        );
 
                 for (Element a : seasons) {
 
@@ -3511,6 +3509,24 @@ public class MainActivity extends AppCompatActivity {
                         items.add(
                                 new Show(title, fullUrl)
                         );
+                    }
+                }
+
+                /*
+                 * Neue AniWorld-Seiten zeigen die erste Staffel teilweise
+                 * direkt auf der Anime-Detailseite statt über einen separaten
+                 * Staffel-Link. In diesem Fall dieselbe Seite als Staffel
+                 * öffnen, damit die Episodenliste weiterhin funktioniert.
+                 */
+                if (items.isEmpty()) {
+                    boolean hasEpisodes =
+                            !doc.select("table.seasonEpisodesList").isEmpty()
+                                    || !doc.select(
+                                            "a[href*=/episode/], a[href*=/episode-]"
+                                    ).isEmpty();
+
+                    if (hasEpisodes) {
+                        items.add(new Show("Staffel 1", show.url));
                     }
                 }
 
@@ -3600,7 +3616,7 @@ public class MainActivity extends AppCompatActivity {
 
                 Elements links = table != null
                         ? table.select("tr a[href]")
-                        : doc.select("a[href*=/episode/]");
+                        : doc.select("a[href*=/episode/], a[href*=/episode-]");
 
                 for (Element a : links) {
 
