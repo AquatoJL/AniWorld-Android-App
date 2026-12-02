@@ -1941,23 +1941,35 @@ public class MainActivity extends AppCompatActivity {
                 .trim();
     }
 
-    private String getAnimeUrlFromEpisodeUrl(String episodeUrl) {
+    private boolean isEpisodeUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("/episode-")
+                || lower.contains("/episode/");
+    }
 
+    private String canonicalizeAniWorldUrl(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("/anime/stream/", "/anime/");
+    }
+
+    private String getAnimeUrlFromEpisodeUrl(String episodeUrl) {
         if (episodeUrl == null) {
             return "";
         }
 
         try {
-
-            java.util.regex.Matcher matcher =
-                    java.util.regex.Pattern
-                            .compile("(?i)(https?://[^/]+/anime/[^/]+)")
-                            .matcher(episodeUrl);
+            Matcher matcher = Pattern.compile(
+                    "(?i)(https?://[^/]+/anime/(?:stream/)?[^/?#]+)"
+            ).matcher(episodeUrl);
 
             if (matcher.find()) {
-                return matcher.group(1);
+                return canonicalizeAniWorldUrl(matcher.group(1));
             }
-
         } catch (Exception e) {
             Log.w("AniWorld", "Anime-URL konnte nicht aus Episode gelesen werden", e);
         }
@@ -1990,7 +2002,7 @@ public class MainActivity extends AppCompatActivity {
                 String href = animeLink.attr("href").trim();
 
                 if (href.isEmpty()
-                        || href.contains("/episode/")) {
+                        || isEpisodeUrl(href)) {
                     continue;
                 }
 
@@ -2252,7 +2264,7 @@ public class MainActivity extends AppCompatActivity {
         for (Element a : animeLinks) {
             String href = a.attr("href").trim();
             if (href.isEmpty()
-                    || href.contains("/episode/")) {
+                    || isEpisodeUrl(href)) {
                 continue;
             }
             String animeUrl = a.absUrl("href");
@@ -2289,15 +2301,13 @@ public class MainActivity extends AppCompatActivity {
          * Anime-Links direkte Episoden-Links enthalten.
          */
         Elements episodeLinks = doc.select(
-                "a[href*='/episode/'], "
-                        + "a[href*='/stream/episode-'], "
-                        + "a[href*='/stream/episode/']"
+                "a[href*='/episode/'], a[href*='/episode-']"
         );
 
         int checkedEpisodeLinks = 0;
 
         for (Element episodeLink : episodeLinks) {
-            String episodeUrl = episodeLink.absUrl("href");
+            String episodeUrl = canonicalizeAniWorldUrl(episodeLink.absUrl("href"));
 
             if (episodeUrl.isEmpty()) {
                 episodeUrl = resolveUrl(
@@ -3475,17 +3485,21 @@ public class MainActivity extends AppCompatActivity {
                 Elements seasons =
                         doc.select(
                                 ".hosterSiteDirectNav a[href], " +
-                                "a[href*=/staffel], a[href*=/filme], " +
-                                "a[href*=/season-]"
+                                "a[data-season-pill][href], a[href*=/staffel], " +
+                                "a[href*=/filme], a[href*=/season-]"
                         );
 
                 for (Element a : seasons) {
 
                     String href = a.attr("href").trim();
+                    String seasonPill = a.attr("data-season-pill").trim();
                     String title = a.attr("title").trim();
 
                     if (title.isEmpty()) {
                         title = a.text().trim();
+                    }
+                    if (title.isEmpty() && "0".equals(seasonPill)) {
+                        title = "Filme";
                     }
 
                     String lowerHref =
@@ -3494,7 +3508,8 @@ public class MainActivity extends AppCompatActivity {
                     if (href.isEmpty()
                             || !(lowerHref.contains("staffel")
                             || lowerHref.contains("filme")
-                            || lowerHref.contains("season"))) {
+                            || lowerHref.contains("season")
+                            || !seasonPill.isEmpty())) {
                         continue;
                     }
 
@@ -3615,9 +3630,13 @@ public class MainActivity extends AppCompatActivity {
                 Element table =
                         doc.selectFirst("table.seasonEpisodesList");
 
-                Elements links = table != null
-                        ? table.select("tr a[href]")
-                        : doc.select("a[href*=/episode/], a[href*=/episode-]");
+                Elements links = new Elements();
+                if (table != null) {
+                    links.addAll(table.select("a[href]"));
+                }
+                links.addAll(doc.select(
+                        "a[href*=/episode/], a[href*=/episode-]"
+                ));
 
                 for (Element a : links) {
 
@@ -3627,7 +3646,7 @@ public class MainActivity extends AppCompatActivity {
                         continue;
                     }
 
-                    String fullUrl = a.absUrl("href");
+                    String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
 
                     if (fullUrl.isEmpty()
                             || containsUrl(episodes, fullUrl)) {
@@ -3925,8 +3944,11 @@ public class MainActivity extends AppCompatActivity {
 
             try {
 
-                Document doc = Jsoup.connect(episode.url)
-                        .cookies(getCookiesFor(episode.url))
+                String canonicalEpisodeUrl =
+                        canonicalizeAniWorldUrl(episode.url);
+
+                Document doc = Jsoup.connect(canonicalEpisodeUrl)
+                        .cookies(getCookiesFor(canonicalEpisodeUrl))
                         .userAgent(
                                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
                         )
@@ -3950,10 +3972,44 @@ public class MainActivity extends AppCompatActivity {
                                 .trim()
                                 : "";
 
+                /*
+                 * AniWorld V2 (Dezember 2026) liefert Hoster als Buttons:
+                 * button[data-provider-name][data-play-url]. Das Sprachlabel
+                 * ist genauer als die alte numerische data-lang-key-Kennung.
+                 */
+                Elements providerButtons = doc.select(
+                        "button[data-provider-name][data-play-url]"
+                );
+
+                for (Element button : providerButtons) {
+                    String hosterName = button.attr("data-provider-name").trim();
+                    String target = button.attr("data-play-url").trim();
+                    String languageLabel = button.attr("data-language-label").trim();
+                    String languageKey = button.attr("data-language-id").trim();
+
+                    String language = getHosterLanguageName(languageLabel, languageKey);
+                    int priority = getHosterLanguagePriority(languageLabel, languageKey);
+
+                    if (hosterName.isEmpty() || target.isEmpty() || priority >= 99) {
+                        continue;
+                    }
+
+                    addParsedHoster(
+                            hosters,
+                            hosterName,
+                            target,
+                            canonicalEpisodeUrl,
+                            language,
+                            priority
+                    );
+                }
+
                 Elements languageRows = doc.select(
                         ".hosterSiteVideo ul li[data-lang-key], li.episodeLink[data-lang-key]"
                 );
 
+                // Legacy-Markup nur als Fallback verwenden.
+                if (hosters.isEmpty()) {
                 for (Element li : languageRows) {
 
                     String languageKey =
@@ -4044,6 +4100,7 @@ public class MainActivity extends AppCompatActivity {
                                 )
                         );
                     }
+                }
                 }
 
                 if (hosters.isEmpty()) {
@@ -4771,6 +4828,55 @@ public class MainActivity extends AppCompatActivity {
         }
 
         return 99;
+    }
+
+    private String getHosterLanguageName(String label, String key) {
+        String value = label == null ? "" : label.toLowerCase(Locale.ROOT);
+
+        if (value.contains("deutsch") || value.contains("german") || value.startsWith("ger")) {
+            return (value.contains("untertitel") || value.contains("sub"))
+                    ? "Deutsch mit Untertiteln" : "Deutsch";
+        }
+        if (value.contains("englisch") || value.contains("english") || value.startsWith("eng")) {
+            return (value.contains("untertitel") || value.contains("sub"))
+                    ? "Englisch mit Untertiteln" : "Englisch";
+        }
+
+        switch (key == null ? "" : key.trim()) {
+            case "1": return "Deutsch";
+            case "3": return "Deutsch mit Untertiteln";
+            case "2": return "Englisch mit Untertiteln";
+            default: return "Weitere Sprache";
+        }
+    }
+
+    private int getHosterLanguagePriority(String label, String key) {
+        String language = getHosterLanguageName(label, key);
+        if ("Deutsch".equals(language)) return 1;
+        if ("Deutsch mit Untertiteln".equals(language)) return 2;
+        if ("Englisch mit Untertiteln".equals(language)) return 3;
+        return 99;
+    }
+
+    private void addParsedHoster(
+            List<StreamHoster> hosters,
+            String name,
+            String target,
+            String pageUrl,
+            String language,
+            int priority
+    ) {
+        try {
+            String absoluteUrl = new URL(new URL(pageUrl), target).toString();
+            for (StreamHoster existing : hosters) {
+                if (existing.url.equals(absoluteUrl)) {
+                    return;
+                }
+            }
+            hosters.add(new StreamHoster(name, absoluteUrl, language, priority));
+        } catch (Exception e) {
+            Log.w("AniWorld", "Ungültiger Hoster-Link: " + target, e);
+        }
     }
 
     private void filterAndSortHosters(List<StreamHoster> hosters) {
