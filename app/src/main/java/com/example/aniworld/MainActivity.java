@@ -3493,7 +3493,8 @@ public class MainActivity extends AppCompatActivity {
 
                     if (href.isEmpty()
                             || !(lowerHref.contains("staffel")
-                            || lowerHref.contains("filme"))) {
+                            || lowerHref.contains("filme")
+                            || lowerHref.contains("season"))) {
                         continue;
                     }
 
@@ -3648,7 +3649,7 @@ public class MainActivity extends AppCompatActivity {
                 if (episodes.isEmpty()) {
 
                     Elements fallback =
-                            doc.select("a[href*=/episode/]");
+                            doc.select("a[href*=/episode/], a[href*=/episode-]");
 
                     for (Element a : fallback) {
 
