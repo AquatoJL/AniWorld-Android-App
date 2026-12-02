@@ -1745,41 +1745,94 @@ public class MainActivity extends AppCompatActivity {
 
 
 
+    /*
+     * Extrahiert Poster unabhängig vom bisherigen AniWorld-Dateipfad.
+     * Die Website verwendet je nach Seitentyp/Ladezustand unterschiedliche
+     * Attribute (Lazy Loading, srcset oder normale src-URLs).
+     */
     private String extractPosterUrl(Element element) {
 
         if (element == null) {
             return "";
         }
 
-        Elements images = element.select("img");
+        Elements candidates = new Elements();
+        candidates.add(element);
+        candidates.addAll(element.select("img, picture source, source"));
 
-        if ("img".equalsIgnoreCase(element.tagName())) {
-            images.add(0, element);
-        }
+        String[] attributes = {
+                "data-src",
+                "data-original",
+                "data-lazy-src",
+                "data-original-src",
+                "data-image",
+                "data-poster",
+                "data-srcset",
+                "srcset",
+                "src"
+        };
 
-        for (Element img : images) {
-
-            String[] attributes = {
-                    "data-src",
-                    "data-original",
-                    "data-lazy-src",
-                    "data-original-src",
-                    "src"
-            };
-
+        for (Element candidate : candidates) {
             for (String attribute : attributes) {
+                String raw = candidate.attr(attribute).trim();
 
-                String imageUrl = img.absUrl(attribute);
+                if (raw.isEmpty()) {
+                    continue;
+                }
 
-                if (imageUrl != null
-                        && imageUrl.contains("/public/img/cover/")) {
+                // Bei srcset den ersten Eintrag verwenden; der Browser
+                // wählt sonst abhängig von Bildschirmbreite/Dichte.
+                if (attribute.endsWith("srcset")) {
+                    raw = raw.split(",")[0].trim().split("\\s+")[0];
+                }
 
+                String imageUrl = resolveImageUrl(candidate, raw);
+                if (isUsablePosterUrl(imageUrl)) {
+                    return imageUrl;
+                }
+            }
+
+            // Einige Layouts setzen das Cover als CSS background-image.
+            String style = candidate.attr("style");
+            Matcher background = Pattern.compile(
+                    "(?i)background-image\\s*:\\s*url\\(['\\\"]?([^'\\\")]+)"
+            ).matcher(style);
+
+            if (background.find()) {
+                String imageUrl = resolveImageUrl(candidate, background.group(1).trim());
+                if (isUsablePosterUrl(imageUrl)) {
                     return imageUrl;
                 }
             }
         }
 
         return "";
+    }
+
+    private String resolveImageUrl(Element element, String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return "";
+        }
+
+        String candidate = value.trim();
+        try {
+            return new URL(new URL(element.baseUri()), candidate).toString();
+        } catch (Exception ignored) {
+            return element.absUrl("src");
+        }
+    }
+
+    private boolean isUsablePosterUrl(String imageUrl) {
+        if (imageUrl == null || imageUrl.isEmpty()) {
+            return false;
+        }
+
+        String lower = imageUrl.toLowerCase(Locale.ROOT);
+        return (lower.startsWith("http://") || lower.startsWith("https://"))
+                && !lower.startsWith("data:")
+                && !lower.contains("placeholder")
+                && !lower.contains("no-image")
+                && !lower.endsWith(".svg");
     }
 
 
@@ -1804,30 +1857,7 @@ public class MainActivity extends AppCompatActivity {
                     .timeout(5000)
                     .get();
 
-            // Exakte Cover-Position auf der Anime-Detailseite.
-            Element cover = doc.selectFirst(
-                    ".seriesCoverBox img"
-            );
-
-            // Fallback.
-            if (cover == null) {
-                cover = doc.selectFirst(
-                        "img[itemprop=image]"
-                );
-            }
-
-            if (cover == null) {
-
-                Log.w(
-                        "AniWorld",
-                        "Kein Cover-Element gefunden: " + show.title
-                                + " | " + show.url
-                );
-
-                return "";
-            }
-
-            String imageUrl = extractPosterUrl(cover);
+            String imageUrl = fetchPosterUrlFromDocument(doc);
 
             if (imageUrl.isEmpty()) {
 
@@ -2153,15 +2183,52 @@ public class MainActivity extends AppCompatActivity {
         if (doc == null) {
             return "";
         }
-        Element cover = doc.selectFirst(
-                ".seriesCoverBox img"
+
+        // Metadaten sind meist stabiler als CSS-Klassen des Website-Layouts.
+        Element meta = doc.selectFirst(
+                "meta[property=og:image], meta[name=twitter:image], meta[property=twitter:image]"
         );
-        if (cover == null) {
-            cover = doc.selectFirst(
-                    "img[itemprop=image]"
-            );
+        if (meta != null) {
+            String metaUrl = resolveImageUrl(meta, meta.attr("content"));
+            if (isUsablePosterUrl(metaUrl)) {
+                return metaUrl;
+            }
         }
-        return extractPosterUrl(cover);
+
+        // Alte und mögliche neue Cover-/Poster-Container.
+        Element cover = doc.selectFirst(
+                ".seriesCoverBox, .seriesCover, .anime-cover, .anime-poster, " +
+                ".cover, .poster, [class*=cover], [class*=poster], " +
+                "img[itemprop=image], img[itemprop=thumbnail]"
+        );
+        String imageUrl = extractPosterUrl(cover);
+        if (!imageUrl.isEmpty()) {
+            return imageUrl;
+        }
+
+        // Letzter Fallback: strukturierte Daten und sämtliche Bilder,
+        // aber keine beliebigen Icons/Logos.
+        Element jsonLd = doc.selectFirst("script[type=application/ld+json]");
+        if (jsonLd != null) {
+            Matcher matcher = Pattern.compile(
+                    "(?i)\\"(?:image|thumbnailUrl)\\"\\s*:\\s*\\"([^\\"]+)\\""
+            ).matcher(jsonLd.data());
+            if (matcher.find()) {
+                String jsonImage = resolveImageUrl(doc, matcher.group(1));
+                if (isUsablePosterUrl(jsonImage)) {
+                    return jsonImage;
+                }
+            }
+        }
+
+        for (Element img : doc.select("main img, article img, [class*=anime] img, [class*=series] img")) {
+            imageUrl = extractPosterUrl(img);
+            if (!imageUrl.isEmpty()) {
+                return imageUrl;
+            }
+        }
+
+        return "";
     }
 
     /*
