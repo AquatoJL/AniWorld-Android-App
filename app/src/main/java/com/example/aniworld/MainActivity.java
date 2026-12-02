@@ -2223,7 +2223,7 @@ public class MainActivity extends AppCompatActivity {
         Element jsonLd = doc.selectFirst("script[type=application/ld+json]");
         if (jsonLd != null) {
             Matcher matcher = Pattern.compile(
-                    "(?i)\\"(?:image|thumbnailUrl)\\"\\s*:\\s*\\"([^\\"]+)\\""
+                    "(?i)[\\"\'](?:image|thumbnailUrl)[\\"\']\\s*:\\s*[\\"\']([^\\"\']+)[\\"\']"
             ).matcher(jsonLd.data());
             if (matcher.find()) {
                 String jsonImage = resolveImageUrl(doc, matcher.group(1));
