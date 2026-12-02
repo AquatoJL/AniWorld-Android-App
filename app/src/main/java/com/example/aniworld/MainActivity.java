@@ -3505,11 +3505,13 @@ public class MainActivity extends AppCompatActivity {
                     String lowerHref =
                             href.toLowerCase(Locale.ROOT);
 
-                    if (href.isEmpty()
-                            || !(lowerHref.contains("staffel")
-                            || lowerHref.contains("filme")
-                            || lowerHref.contains("season")
-                            || !seasonPill.isEmpty())) {
+                    boolean seasonLink =
+                            !seasonPill.isEmpty()
+                                    || lowerHref.matches(".*?/staffel-\\d+/?(?:[?#].*)?$")
+                                    || lowerHref.contains("/filme")
+                                    || lowerHref.matches(".*?/season-\\d+/?(?:[?#].*)?$");
+
+                    if (href.isEmpty() || !seasonLink || isEpisodeUrl(href)) {
                         continue;
                     }
 
@@ -3517,7 +3519,7 @@ public class MainActivity extends AppCompatActivity {
                         title = "Staffel";
                     }
 
-                    String fullUrl = a.absUrl("href");
+                    String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
 
                     if (!fullUrl.isEmpty()
                             && !containsUrl(items, fullUrl)) {
@@ -3638,17 +3640,21 @@ public class MainActivity extends AppCompatActivity {
                         "a[href*=/episode/], a[href*=/episode-]"
                 ));
 
+                int selectedSeasonNumber = getSeasonNumberFromUrl(season.url);
+
                 for (Element a : links) {
 
                     String href = a.attr("href").trim();
 
-                    if (href.isEmpty()) {
+                    if (href.isEmpty() || !isEpisodeUrl(href)) {
                         continue;
                     }
 
                     String fullUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
 
                     if (fullUrl.isEmpty()
+                            || (selectedSeasonNumber >= 0
+                            && getEpisodeSeasonNumber(fullUrl) != selectedSeasonNumber)
                             || containsUrl(episodes, fullUrl)) {
                         continue;
                     }
@@ -3729,6 +3735,26 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    private int getSeasonNumberFromUrl(String url) {
+        if (url == null) {
+            return -1;
+        }
+        Matcher matcher = Pattern.compile(
+                "(?i)/staffel-(\\d+)(?:/|$)"
+        ).matcher(url);
+        if (matcher.find()) {
+            try {
+                return Integer.parseInt(matcher.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private int getEpisodeSeasonNumber(String url) {
+        return getSeasonNumberFromUrl(url);
     }
 
     private String extractEpisodeTitle(
@@ -3857,11 +3883,11 @@ public class MainActivity extends AppCompatActivity {
 
                 java.util.regex.Matcher matcher =
                         java.util.regex.Pattern
-                                .compile("/episode/(\\d+)")
+                                .compile("(?i)/episode-(\\d+)|/episode/(\\d+)")
                                 .matcher(link.attr("href"));
 
                 if (matcher.find()) {
-                    number = matcher.group(1);
+                    number = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
                 }
             }
 
