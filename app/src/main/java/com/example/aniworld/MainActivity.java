@@ -2006,10 +2006,10 @@ public class MainActivity extends AppCompatActivity {
                     continue;
                 }
 
-                String animeUrl = animeLink.absUrl("href");
+                String animeUrl = canonicalizeAniWorldUrl(animeLink.absUrl("href"));
 
                 if (animeUrl.isEmpty()) {
-                    animeUrl = resolveUrl(href);
+                    animeUrl = canonicalizeAniWorldUrl(resolveUrl(href));
                 }
 
                 String title = extractAnimeTitle(animeLink);
@@ -2040,7 +2040,7 @@ public class MainActivity extends AppCompatActivity {
 
             for (Element animeLink : breadcrumbs) {
 
-                String animeUrl = animeLink.absUrl("href");
+                String animeUrl = canonicalizeAniWorldUrl(animeLink.absUrl("href"));
 
                 if (animeUrl.isEmpty()) {
                     continue;
@@ -2267,7 +2267,7 @@ public class MainActivity extends AppCompatActivity {
                     || isEpisodeUrl(href)) {
                 continue;
             }
-            String animeUrl = a.absUrl("href");
+            String animeUrl = canonicalizeAniWorldUrl(a.absUrl("href"));
 
             if (animeUrl.isEmpty()) {
                 animeUrl = resolveUrl(href);
@@ -2284,6 +2284,16 @@ public class MainActivity extends AppCompatActivity {
             }
 
             String poster = extractPosterUrl(a);
+            if (poster.isEmpty()) {
+                Element posterContainer = a.parent();
+                for (int depth = 0; depth < 2 && posterContainer != null; depth++) {
+                    poster = extractPosterUrl(posterContainer);
+                    if (!poster.isEmpty()) {
+                        break;
+                    }
+                    posterContainer = posterContainer.parent();
+                }
+            }
 
             addShowIfNew(
                     result,
@@ -4286,7 +4296,12 @@ public class MainActivity extends AppCompatActivity {
     private String resolveRedirect(String url) {
         try {
             Connection.Response response = Jsoup.connect(url)
-                    .userAgent("Mozilla/5.0")
+                    .cookies(getCookiesFor(url))
+                    .userAgent("Mozilla/5.0 (Linux; Android 10; Android TV) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.8")
+                    .referrer(BASE + "/")
+                    .timeout(20000)
                     .followRedirects(true)
                     .ignoreContentType(true)
                     .execute();
