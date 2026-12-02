@@ -4005,7 +4005,9 @@ public class MainActivity extends AppCompatActivity {
 
                 Element episodeTitleElement =
                         doc.selectFirst(
-                                "[data-episode-id], .hosterSiteTitle[data-episode-id]"
+                                ".hosterSiteTitle[data-episode-id], " +
+                                "[aria-current=page][data-episode-id], " +
+                                ".active[data-episode-id]"
                         );
 
                 parsedEpisodeId =
