@@ -20,6 +20,9 @@ android {
 
     buildTypes {
         release {
+            // Local release builds need a signature to install on a device.
+            // Use the existing debug key for local testing only.
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
